@@ -6,400 +6,274 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#263d32">
   <title>Charly - Scanner Inventaire</title>
-
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-
   <style>
     * { box-sizing: border-box; }
-
     body {
-      margin: 0;
-      padding: 20px;
-      min-height: 100vh;
-      background: #f5f3ee;
-      color: #263d32;
-      font-family: Arial, sans-serif;
-      text-align: center;
+      margin: 0; padding: 20px; min-height: 100vh;
+      background: #f5f3ee; color: #263d32;
+      font-family: Arial, sans-serif; text-align: center;
     }
-
-    .container {
-      max-width: 500px;
-      margin: auto;
-    }
-
-    h1 {
-      font-size: 28px;
-      margin-bottom: 8px;
-    }
-
-    h2 {
-      font-size: 21px;
-      margin-bottom: 25px;
-    }
-
+    .container { max-width: 500px; margin: auto; }
+    h1 { font-size: 28px; margin-bottom: 8px; }
+    h2 { font-size: 21px; margin-bottom: 25px; }
     .panel {
-      background: white;
-      padding: 18px;
-      border-radius: 16px;
+      background: white; padding: 18px; border-radius: 16px;
       box-shadow: 0 2px 6px #00000012;
     }
-
     button {
-      width: 100%;
-      padding: 17px;
-      margin-top: 12px;
-      border: 0;
-      border-radius: 9px;
-      background: #263d32;
-      color: white;
-      font-size: 17px;
-      font-weight: bold;
-      cursor: pointer;
+      width: 100%; padding: 17px; margin-top: 12px;
+      border: 0; border-radius: 9px;
+      background: #263d32; color: white;
+      font-size: 17px; font-weight: bold; cursor: pointer;
     }
-
-    button.secondary {
-      background: #e6e9e5;
-      color: #263d32;
-    }
-
-    button:disabled {
-      opacity: .5;
-    }
-
-    #reader {
-      width: 100%;
-      overflow: hidden;
-      border-radius: 12px;
-      margin-top: 15px;
-    }
-
+    button.secondary { background: #e6e9e5; color: #263d32; }
+    button:disabled { opacity: .5; }
+    #reader { width: 100%; overflow: hidden; border-radius: 12px; }
+    #reader:not(:empty) { margin-top: 15px; }
     #status {
-      background: #f5f3ee;
-      padding: 14px;
-      border-radius: 9px;
-      font-weight: bold;
-      overflow-wrap: anywhere;
-      line-height: 1.5;
+      background: #f5f3ee; padding: 14px; border-radius: 9px;
+      font-weight: bold; overflow-wrap: anywhere; line-height: 1.5;
     }
-
-    .signature {
-      margin-top: 35px;
-      font-style: italic;
-    }
-
-    [hidden] {
-      display: none !important;
-    }
+    .signature { margin-top: 35px; font-style: italic; }
+    [hidden] { display: none !important; }
   </style>
 </head>
-
 <body>
-
   <main class="container">
-
     <h1>Charly &amp; L'Épicerie</h1>
     <h2>Scanner Inventaire</h2>
-
     <section class="panel">
-
-      <button id="demarrer">
-        Démarrer le scanner
-      </button>
-
+      <button id="demarrer">Démarrer le scanner</button>
       <div id="reader"></div>
-
-      <p id="status">
-        Appuie sur Démarrer le scanner.
-      </p>
-
-      <button id="arreter" class="secondary" hidden>
-        Arrêter le scanner
-      </button>
-
-      <button id="retour" class="secondary">
-        Retour à l'inventaire
-      </button>
-
+      <p id="status" role="status">Appuie sur Démarrer le scanner.</p>
+      <button id="ouvrir" hidden>Ouvrir la fiche produit</button>
+      <button id="arreter" class="secondary" hidden>Arrêter le scanner</button>
+      <button id="retour" class="secondary">Retour à l'inventaire</button>
     </section>
-
-    <p class="signature">
-      Charly &amp; L'Épicerie — Inventaire connecté
-    </p>
-
+    <p class="signature">Charly &amp; L'Épicerie — Inventaire connecté</p>
   </main>
 
   <script>
-
     const INVENTAIRE_URL =
       "https://script.google.com/macros/s/AKfycbz5-CWEGQ-I5qcQYFakkFR3orXnf-EuOGIBqTit5BkqTwoz3BnFxzmpiYNIei_ETUcSkA/exec";
 
-    const status = document.getElementById("status");
+    const lecteur = document.getElementById("reader");
+    const statut = document.getElementById("status");
     const demarrer = document.getElementById("demarrer");
     const arreter = document.getElementById("arreter");
+    const ouvrir = document.getElementById("ouvrir");
     const retour = document.getElementById("retour");
 
-    let scanner = null;
-    let actif = false;
-    let operationEnCours = false;
-    let redirectionEnCours = false;
+    let session = null;
+    let numeroSession = 0;
+    let etat = "repos";
+    let codeLu = "";
+    let pageQuittee = false;
+
+    const attendre = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+    function afficherEtat(nouvelEtat) {
+      etat = nouvelEtat;
+      demarrer.hidden = !["repos", "resultat"].includes(etat);
+      demarrer.textContent = etat === "resultat"
+        ? "Scanner un autre produit" : "Démarrer le scanner";
+      arreter.hidden = etat !== "lecture";
+      ouvrir.hidden = etat !== "resultat";
+      retour.disabled = ["demarrage", "arret", "navigation"].includes(etat);
+    }
 
     function codeValide(code) {
-
       if (!/^(\d{8}|\d{12}|\d{13}|\d{14})$/.test(code)) {
         return false;
       }
-
-      let somme = 0;
-      let poids = 3;
-
+      let somme = 0, poids = 3;
       for (let i = code.length - 2; i >= 0; i--) {
         somme += Number(code[i]) * poids;
         poids = 4 - poids;
       }
+      return (10 - somme % 10) % 10 === Number(code[code.length - 1]);
+    }
 
-      return (10 - somme % 10) % 10 ===
-        Number(code[code.length - 1]);
+    function pistesVideo(element) {
+      const pistes = [];
+      element.querySelectorAll("video").forEach(video => {
+        if (video.srcObject && video.srcObject.getTracks) {
+          pistes.push(...video.srcObject.getTracks());
+        }
+      });
+      return pistes;
+    }
 
+    function couperPistes(pistes) {
+      pistes.forEach(piste => {
+        try { piste.stop(); } catch (_) {}
+      });
+    }
+
+    async function libererCamera() {
+      const ancienne = session;
+      session = null;
+      if (!ancienne) return;
+
+      const pistes = pistesVideo(ancienne.zone);
+
+      try {
+        if (ancienne.demarre || ancienne.scanner?.isScanning) {
+          // Laisser la bibliothèque arrêter proprement la caméra.
+          await Promise.race([
+            ancienne.scanner.stop(),
+            attendre(2000)
+          ]);
+        }
+      } catch (erreur) {
+        console.warn("Arrêt du scanner :", erreur);
+      } finally {
+        // Sécurité supplémentaire si l'arrêt normal échoue.
+        couperPistes(pistes.concat(pistesVideo(ancienne.zone)));
+        try { ancienne.scanner?.clear(); } catch (_) {}
+        ancienne.zone.remove();
+        await attendre(500);
+      }
+    }
+
+    function messageErreur(erreur) {
+      return erreur?.message || String(erreur);
     }
 
     async function demarrerScanner() {
+      if (!["repos", "resultat"].includes(etat) || pageQuittee) return;
 
-      if (actif || operationEnCours || redirectionEnCours) {
-        return;
-      }
-
-      operationEnCours = true;
-      demarrer.disabled = true;
-      retour.disabled = true;
-
-      status.textContent = "Ouverture de la caméra...";
+      afficherEtat("demarrage");
+      codeLu = "";
+      statut.textContent = "Ouverture de la caméra...";
 
       try {
-
         if (typeof Html5Qrcode === "undefined") {
           throw new Error("Bibliothèque de lecture indisponible.");
         }
-
         if (!navigator.mediaDevices?.getUserMedia) {
           throw new Error("Caméra indisponible dans ce navigateur.");
         }
 
-        scanner = new Html5Qrcode("reader", {
+        // Une tentative de secours si la caméra est encore occupée.
+        for (let tentative = 0; tentative < 2; tentative++) {
+          const zone = document.createElement("div");
+          zone.id = "camera-" + (++numeroSession);
+          lecteur.appendChild(zone);
 
-          formatsToSupport: [
-            Html5QrcodeSupportedFormats.EAN_13,
-            Html5QrcodeSupportedFormats.EAN_8,
-            Html5QrcodeSupportedFormats.UPC_A,
-            Html5QrcodeSupportedFormats.UPC_E,
-            Html5QrcodeSupportedFormats.ITF,
-            Html5QrcodeSupportedFormats.CODE_128
-          ],
-
-          verbose: false
-
-        });
-
-        await scanner.start(
-
-          {
-            facingMode: "environment"
-          },
-
-          {
-            fps: 10,
-
-            qrbox: function(width, height) {
-
-              return {
-                width: Math.floor(width * 0.85),
-                height: Math.floor(height * 0.45)
-              };
-
-            }
-          },
-
-          function(code, resultat) {
-
-            if (!actif || redirectionEnCours) return;
-
-            code = String(code || "").trim();
-
-            const format =
-              resultat?.result?.format?.formatName;
-
-            // UPC-E nécessite une conversion spécifique.
-            if (format === "UPC_E") return;
-
-            if (!codeValide(code)) return;
-
-            afficherResultat(code);
-
-          },
-
-          function() {
-            // Poursuite de la lecture en direct.
-          }
-
-        );
-
-        actif = true;
-
-        demarrer.hidden = true;
-        arreter.hidden = false;
-
-        status.textContent =
-          "Caméra active. Présente le code-barres du produit.";
-
-      } catch (erreur) {
-
-        actif = false;
-
-        if (scanner) {
+          const nouvelle = { zone, scanner: null, demarre: false };
+          session = nouvelle;
 
           try {
-            scanner.clear();
-          } catch (e) {}
+            nouvelle.scanner = new Html5Qrcode(zone.id, {
+              formatsToSupport: [
+                Html5QrcodeSupportedFormats.EAN_13,
+                Html5QrcodeSupportedFormats.EAN_8,
+                Html5QrcodeSupportedFormats.UPC_A,
+                Html5QrcodeSupportedFormats.ITF,
+                Html5QrcodeSupportedFormats.CODE_128
+              ],
+              verbose: false
+            });
 
+            await nouvelle.scanner.start(
+              { facingMode: "environment" },
+              { fps: 10 },
+              texte => {
+                if (session !== nouvelle || etat !== "lecture") return;
+                const code = String(texte ?? "").trim();
+                if (!codeValide(code)) {
+                  statut.textContent =
+                    "Code lu : " + code + " — GENCOD non valide. Réessaie.";
+                  return;
+                }
+                afficherResultat(code);
+              },
+              () => {}
+            );
+
+            nouvelle.demarre = true;
+
+            if (pageQuittee) {
+              await libererCamera();
+              return;
+            }
+
+            afficherEtat("lecture");
+            statut.textContent =
+              "Caméra active. Présente le code-barres du produit.";
+            return;
+
+          } catch (erreur) {
+            await libererCamera();
+            if (pageQuittee) return;
+            const detail = messageErreur(erreur);
+            const cameraOccupee =
+              /NotReadableError|AbortError|Could not start|TrackStartError|busy|in use/i
+                .test(detail);
+            if (tentative === 0 && cameraOccupee) {
+              statut.textContent = "Réinitialisation de la caméra...";
+              await attendre(800);
+            } else {
+              throw erreur;
+            }
+          }
         }
-
-        scanner = null;
-
-        status.textContent =
-          "Caméra inaccessible : " +
-          (erreur.message || String(erreur));
-
-      } finally {
-
-        operationEnCours = false;
-        demarrer.disabled = false;
-        retour.disabled = false;
-
+      } catch (erreur) {
+        await libererCamera();
+        afficherEtat("repos");
+        statut.textContent = "Caméra inaccessible : " + messageErreur(erreur);
       }
-
-    }
-
-    async function arreterScanner() {
-
-      if (!scanner) return;
-
-      if (actif) {
-        await scanner.stop();
-      }
-
-      actif = false;
-
-      scanner.clear();
-      scanner = null;
-
-      demarrer.hidden = false;
-      arreter.hidden = true;
-
     }
 
     async function afficherResultat(code) {
-
-      if (redirectionEnCours) return;
-
-      redirectionEnCours = true;
-
-      arreter.disabled = true;
-      retour.disabled = true;
-
-      status.textContent =
-        "Code-barres identifié : " + code;
-
-      try {
-
-        await arreterScanner();
-
-      } catch (erreur) {
-
-        console.warn(erreur);
-
-      }
-
-      status.textContent =
-        "Code-barres identifié : " + code +
-        " — Retour à l'inventaire...";
-
-      window.location.assign(
-        INVENTAIRE_URL + "?ean=" +
-        encodeURIComponent(code)
-      );
-
+      if (etat !== "lecture") return;
+      afficherEtat("arret");
+      codeLu = code;
+      statut.textContent = "Code-barres identifié : " + codeLu;
+      await libererCamera();
+      if (pageQuittee) return;
+      afficherEtat("resultat");
+      statut.textContent =
+        "Code-barres identifié : " + codeLu + " — Caméra arrêtée.";
     }
 
     demarrer.addEventListener("click", demarrerScanner);
 
-    arreter.addEventListener("click", async function() {
-
-      if (operationEnCours || redirectionEnCours) return;
-
-      operationEnCours = true;
-      arreter.disabled = true;
-      retour.disabled = true;
-
-      try {
-
-        await arreterScanner();
-
-        status.textContent =
-          "Scanner arrêté. Prêt pour une nouvelle lecture.";
-
-      } catch (erreur) {
-
-        status.textContent =
-          "Erreur : " + (erreur.message || String(erreur));
-
-      } finally {
-
-        operationEnCours = false;
-        arreter.disabled = false;
-        retour.disabled = false;
-
-      }
-
+    arreter.addEventListener("click", async () => {
+      if (etat !== "lecture") return;
+      afficherEtat("arret");
+      await libererCamera();
+      if (pageQuittee) return;
+      afficherEtat("repos");
+      statut.textContent = "Scanner arrêté. Prêt pour une nouvelle lecture.";
     });
 
-    retour.addEventListener("click", async function() {
-
-      if (operationEnCours || redirectionEnCours) return;
-
-      redirectionEnCours = true;
-
-      try {
-
-        await arreterScanner();
-
-      } catch (erreur) {
-
-        console.warn(erreur);
-
-      }
-
-      window.location.assign(INVENTAIRE_URL);
-
+    ouvrir.addEventListener("click", () => {
+      if (etat !== "resultat" || !codeValide(codeLu)) return;
+      afficherEtat("navigation");
+      const url = new URL(INVENTAIRE_URL);
+      url.searchParams.set("ean", codeLu);
+      window.location.assign(url.href);
     });
 
-    window.addEventListener("pagehide", function() {
-
-      document.querySelectorAll("video").forEach(function(video) {
-
-        if (video.srcObject) {
-
-          video.srcObject.getTracks().forEach(function(piste) {
-
-            piste.stop();
-
-          });
-
-        }
-
-      });
-
+    retour.addEventListener("click", async () => {
+      if (retour.disabled || pageQuittee) return;
+      afficherEtat("navigation");
+      await libererCamera();
+      if (!pageQuittee) window.location.assign(INVENTAIRE_URL);
     });
 
+    window.addEventListener("pagehide", () => {
+      pageQuittee = true;
+      couperPistes(pistesVideo(lecteur));
+    });
+
+    window.addEventListener("pageshow", evenement => {
+      // Ne pas reprendre une ancienne session de caméra mise en cache.
+      if (evenement.persisted) window.location.reload();
+    });
   </script>
-
 </body>
 </html>
