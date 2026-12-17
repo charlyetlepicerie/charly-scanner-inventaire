@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="fr">
 <head>
@@ -10,36 +9,40 @@
   <style>
     * { box-sizing: border-box; }
     body {
-      margin: 0; padding: 20px; min-height: 100vh;
+      margin: 0; padding: 16px; min-height: 100vh;
       background: #f5f3ee; color: #263d32;
       font-family: Arial, sans-serif; text-align: center;
     }
     .container { max-width: 500px; margin: auto; }
-    h1 { font-size: 28px; margin-bottom: 8px; }
-    h2 { font-size: 21px; margin-bottom: 25px; }
+    h1 { font-size: 26px; margin-bottom: 8px; }
+    h2 { font-size: 20px; margin-bottom: 20px; }
     .panel {
-      background: white; padding: 18px; border-radius: 16px;
+      background: white; padding: 14px; border-radius: 16px;
       box-shadow: 0 2px 6px #00000012;
     }
+    button, select, input[type="text"] {
+      width: 100%; padding: 14px; margin-top: 10px;
+      border-radius: 9px; font-size: 16px;
+    }
     button {
-      width: 100%; padding: 17px; margin-top: 12px;
-      border: 0; border-radius: 9px;
-      background: #263d32; color: white;
-      font-size: 17px; font-weight: bold; cursor: pointer;
+      border: 0; background: #263d32; color: white;
+      font-weight: bold; cursor: pointer;
     }
     button.secondary { background: #e6e9e5; color: #263d32; }
     button:disabled { opacity: .5; }
+    select, input[type="text"] { border: 1px solid #ccc; background: white; }
     #reader { width: 100%; overflow: hidden; border-radius: 12px; }
-    #reader:not(:empty) { margin-top: 15px; }
+    #reader:not(:empty) { margin-top: 12px; }
     #status {
-      background: #f5f3ee; padding: 14px; border-radius: 9px;
-      font-weight: bold; overflow-wrap: anywhere; line-height: 1.5;
+      background: #f5f3ee; padding: 12px; border-radius: 9px;
+      font-weight: bold; overflow-wrap: anywhere; line-height: 1.4;
     }
-    .option {
-      display: block; margin-top: 16px;
-      font-size: 15px; line-height: 1.5;
-    }
-    .signature { margin-top: 35px; font-style: italic; }
+    #moteur, .aide { font-size: 13px; line-height: 1.4; }
+    #zoom { width: 100%; }
+    .option { display: block; margin-top: 16px; font-size: 15px; }
+    details { margin-top: 14px; text-align: left; }
+    summary { cursor: pointer; font-weight: bold; }
+    .signature { margin-top: 24px; font-style: italic; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -50,6 +53,15 @@
     <section class="panel">
       <button id="demarrer">Démarrer le scanner</button>
       <div id="reader"></div>
+      <p id="moteur" hidden></p>
+      <div id="commandes" hidden>
+        <label id="zoomBloc" hidden>Zoom <span id="zoomValeur"></span>
+          <input id="zoom" type="range">
+        </label>
+        <button id="lampe" class="secondary" hidden>Allumer la lampe</button>
+        <select id="choixCamera" aria-label="Choisir la caméra" hidden></select>
+        <p class="aide">Présente le code-barres bien à plat dans l'image, à environ 15–25 cm. Évite les reflets.</p>
+      </div>
       <p id="status" role="status">Appuie sur Démarrer le scanner.</p>
       <button id="ouvrir" hidden>Ouvrir la fiche produit</button>
       <button id="arreter" class="secondary" hidden>Arrêter le scanner</button>
@@ -58,6 +70,12 @@
         <input id="automatique" type="checkbox" checked>
         Ouvrir automatiquement la fiche produit
       </label>
+      <details>
+        <summary>Saisir le code-barres manuellement</summary>
+        <input id="saisie" type="text" inputmode="numeric" maxlength="14"
+          autocomplete="off" placeholder="Chiffres du GENCOD">
+        <button id="validerSaisie">Valider le code-barres</button>
+      </details>
     </section>
     <p class="signature">Charly &amp; L'Épicerie — Inventaire connecté</p>
   </main>
@@ -65,38 +83,35 @@
   <script>
     const INVENTAIRE_URL =
       "https://script.google.com/macros/s/AKfycbz5-CWEGQ-I5qcQYFakkFR3orXnf-EuOGIBqTit5BkqTwoz3BnFxzmpiYNIei_ETUcSkA/exec";
+    const WASM_URL =
+      "https://cdn.jsdelivr.net/npm/zxing-wasm@3.1.9/dist/iife/reader/index.js";
 
-    const lecteur = document.getElementById("reader");
-    const statut = document.getElementById("status");
-    const demarrer = document.getElementById("demarrer");
-    const arreter = document.getElementById("arreter");
-    const ouvrir = document.getElementById("ouvrir");
-    const retour = document.getElementById("retour");
-    const automatique = document.getElementById("automatique");
-
-    let session = null;
-    let numeroSession = 0;
-    let etat = "repos";
-    let codeLu = null;
-    let pageQuittee = false;
-
+    const el = id => document.getElementById(id);
+    const lecteur = el("reader");
+    const statut = el("status");
+    let session = null, numeroSession = 0, etat = "repos";
+    let codeLu = null, pageQuittee = false, cameraChoisie = "";
+    let promesseMoteur = null;
     const attendre = ms => new Promise(resolve => setTimeout(resolve, ms));
 
     function afficherEtat(nouvelEtat) {
       etat = nouvelEtat;
-      demarrer.hidden = !["repos", "resultat"].includes(etat);
-      demarrer.textContent = etat === "resultat"
+      el("demarrer").hidden = !["repos", "resultat"].includes(etat);
+      el("demarrer").textContent = etat === "resultat"
         ? "Scanner un autre produit" : "Démarrer le scanner";
-      arreter.hidden = etat !== "lecture";
-      ouvrir.hidden = etat !== "resultat";
-      retour.disabled = ["demarrage", "arret", "navigation"].includes(etat);
-      automatique.disabled = ["arret", "navigation"].includes(etat);
+      el("arreter").hidden = etat !== "lecture";
+      el("ouvrir").hidden = etat !== "resultat";
+      el("commandes").hidden = etat !== "lecture";
+      el("moteur").hidden = etat !== "lecture";
+      const occupe = ["demarrage", "arret", "navigation"].includes(etat);
+      el("retour").disabled = occupe;
+      el("automatique").disabled = occupe;
+      el("saisie").disabled = occupe;
+      el("validerSaisie").disabled = occupe;
     }
 
     function codeValide(code) {
-      if (!/^(\d{8}|\d{12}|\d{13}|\d{14})$/.test(code)) {
-        return false;
-      }
+      if (!/^(\d{8}|\d{12}|\d{13}|\d{14})$/.test(code)) return false;
       let somme = 0, poids = 3;
       for (let i = code.length - 2; i >= 0; i--) {
         somme += Number(code[i]) * poids;
@@ -105,228 +120,342 @@
       return (10 - somme % 10) % 10 === Number(code[code.length - 1]);
     }
 
-    function identifierCode(texte) {
-      const code = String(texte ?? "").trim();
+    function convertirUPCE(code) {
+      if (!/^[01]\d{7}$/.test(code)) return "";
+      const n = code[0], a = code.slice(1, 7), c = code[7], f = a[5];
+      if ("012".includes(f)) return n + a.slice(0, 2) + f + "0000" + a.slice(2, 5) + c;
+      if (f === "3") return n + a.slice(0, 3) + "00000" + a.slice(3, 5) + c;
+      if (f === "4") return n + a.slice(0, 4) + "00000" + a[4] + c;
+      return n + a.slice(0, 5) + "0000" + f + c;
+    }
 
-      // Nos étiquettes internes utiliseront CHARLY: suivi de l'ID permanent.
+    function identifierCode(texte, format = "", symbologie = "") {
+      let code = String(texte ?? "").trim();
       const interne = /^CHARLY:([A-Z0-9][A-Z0-9-]*-\d{3,})$/i.exec(code);
-      if (interne) {
-        return { type: "id", valeur: interne[1].toUpperCase() };
+      if (interne) return {type: "id", valeur: interne[1].toUpperCase()};
+      if (String(format).replace(/[^a-z0-9]/gi, "").toUpperCase() === "UPCE" && code.length === 8) {
+        code = convertirUPCE(code);
       }
-
-      if (codeValide(code)) {
-        return { type: "ean", valeur: code };
-      }
-
-      return null;
+      // GTIN explicite dans un code GS1. Ne pas traiter une URL comme un GENCOD.
+      const gs1 = /^(?:\(01\)|\]C101|\]d201)(\d{14})/.exec(code) ||
+        (/^\](?:C1|d2)$/.test(symbologie) ? /^01(\d{14})/.exec(code) : null);
+      if (gs1) code = gs1[1];
+      return codeValide(code) ? {type: "ean", valeur: code} : null;
     }
 
     function libelleCode(code) {
-      return (code.type === "id" ? "Code interne identifié : " : "GENCOD identifié : ")
-        + code.valeur;
+      return (code.type === "id" ? "Code interne identifié : " : "GENCOD identifié : ") + code.valeur;
     }
 
     function pistesVideo(element) {
       const pistes = [];
       element.querySelectorAll("video").forEach(video => {
-        if (video.srcObject && video.srcObject.getTracks) {
-          pistes.push(...video.srcObject.getTracks());
-        }
+        if (video.srcObject?.getTracks) pistes.push(...video.srcObject.getTracks());
       });
       return pistes;
     }
 
     function couperPistes(pistes) {
-      pistes.forEach(piste => {
-        try { piste.stop(); } catch (_) {}
-      });
+      pistes.forEach(piste => { try { piste.stop(); } catch (_) {} });
+    }
+
+    function active(s) {
+      return session === s && etat === "lecture" && !pageQuittee;
     }
 
     async function libererCamera() {
       const ancienne = session;
       session = null;
       if (!ancienne) return;
-
+      clearTimeout(ancienne.timer);
       const pistes = pistesVideo(ancienne.zone);
-
       try {
         if (ancienne.demarre || ancienne.scanner?.isScanning) {
-          // Laisser la bibliothèque arrêter proprement la caméra.
-          await Promise.race([
-            ancienne.scanner.stop(),
-            attendre(2000)
-          ]);
+          await Promise.race([ancienne.scanner.stop(), attendre(2000)]);
         }
       } catch (erreur) {
         console.warn("Arrêt du scanner :", erreur);
       } finally {
-        // Sécurité supplémentaire si l'arrêt normal échoue.
         couperPistes(pistes.concat(pistesVideo(ancienne.zone)));
         try { ancienne.scanner?.clear(); } catch (_) {}
         ancienne.zone.remove();
-        await attendre(500);
+        await attendre(350);
       }
     }
 
-    function messageErreur(erreur) {
-      return erreur?.message || String(erreur);
+    function chargerMoteurRenforce() {
+      if (!promesseMoteur) promesseMoteur = new Promise(resolve => {
+        if (window.ZXingWASM?.readBarcodes) return resolve(window.ZXingWASM);
+        const script = document.createElement("script");
+        const timer = setTimeout(() => resolve(null), 8000);
+        script.src = WASM_URL;
+        script.async = true;
+        script.onload = () => {
+          clearTimeout(timer);
+          resolve(window.ZXingWASM?.readBarcodes ? window.ZXingWASM : null);
+        };
+        script.onerror = () => { clearTimeout(timer); resolve(null); };
+        document.head.appendChild(script);
+      });
+      return promesseMoteur;
+    }
+
+    function recevoirCode(s, texte, format, symbologie) {
+      if (!active(s)) return;
+      const code = identifierCode(texte, format, symbologie);
+      if (code) afficherResultat(code);
+      else if (texte && !s.codeInvalideAffiche) {
+        s.codeInvalideAffiche = true;
+        statut.textContent = "Code lu mais non reconnu comme GENCOD : " + String(texte).slice(0, 80);
+      }
+    }
+
+    async function lectureRenforcee(s) {
+      const moteur = await chargerMoteurRenforce();
+      if (!active(s)) return;
+      if (!moteur) {
+        el("moteur").textContent = "Moteur standard actif";
+        return;
+      }
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d", {willReadFrequently: true});
+      if (!ctx) return;
+      let compteur = 0;
+      const boucle = async () => {
+        if (!active(s)) return;
+        const video = s.zone.querySelector("video");
+        if (video?.videoWidth && video?.videoHeight && video.readyState >= 2) {
+          try {
+            const w = video.videoWidth, h = video.videoHeight;
+            const complet = (++compteur % 3 === 0);
+            const sw = complet ? w : Math.floor(w * .94);
+            const sh = complet ? h : Math.floor(h * .65);
+            const facteur = Math.min(1, 1600 / Math.max(sw, sh));
+            const dw = Math.max(1, Math.round(sw * facteur));
+            const dh = Math.max(1, Math.round(sh * facteur));
+            if (canvas.width !== dw || canvas.height !== dh) {
+              canvas.width = dw; canvas.height = dh;
+            }
+            ctx.drawImage(video, (w-sw)/2, (h-sh)/2, sw, sh, 0, 0, dw, dh);
+            const image = ctx.getImageData(0, 0, dw, dh);
+            const resultats = await moteur.readBarcodes(image, {
+              formats: ["EAN13", "EAN8", "UPCA", "UPCE", "ITF", "Code128", "DataBar", "DataMatrix", "QRCode"],
+              tryHarder: true, tryRotate: true, tryInvert: true,
+              maxNumberOfSymbols: 3
+            });
+            if (!active(s)) return;
+            el("moteur").textContent = "Lecture haute définition active · " + w + " × " + h;
+            const valides = resultats.filter(r => identifierCode(r.text, r.format, r.symbologyIdentifier));
+            if (valides.length === 1) {
+              recevoirCode(s, valides[0].text, valides[0].format, valides[0].symbologyIdentifier);
+            } else if (valides.length > 1) {
+              statut.textContent = "Plusieurs codes visibles. Isole le code du produit.";
+            }
+          } catch (erreur) {
+            if (active(s)) el("moteur").textContent = "Moteur standard actif (lecture renforcée indisponible)";
+            console.warn("Lecture renforcée :", erreur);
+            return;
+          }
+        }
+        if (active(s)) s.timer = setTimeout(boucle, 220);
+      };
+      boucle();
+    }
+
+    async function reglerCamera(s) {
+      if (!active(s) || !s.track || s.reglageEnCours) return;
+      s.reglageEnCours = true;
+      const avances = {};
+      if (s.cap.focusMode?.includes("continuous")) avances.focusMode = "continuous";
+      if (s.cap.torch === true) avances.torch = s.lampe;
+      if (s.cap.zoom && Number.isFinite(s.zoom)) avances.zoom = s.zoom;
+      try {
+        if (Object.keys(avances).length) {
+          const base = s.track.getConstraints();
+          await s.track.applyConstraints({
+            ...base, advanced: [...(base.advanced || []).filter(a =>
+              !("focusMode" in a || "torch" in a || "zoom" in a)), avances]
+          });
+        }
+        if (!active(s)) return;
+        const parametres = s.track.getSettings();
+        if (Number.isFinite(parametres.zoom)) {
+          s.zoom = parametres.zoom;
+          el("zoom").value = String(s.zoom);
+          el("zoomValeur").textContent = "×" + s.zoom.toFixed(1);
+        }
+        if (typeof parametres.torch === "boolean") s.lampe = parametres.torch;
+        el("lampe").textContent = s.lampe ? "Éteindre la lampe" : "Allumer la lampe";
+      } catch (_) {
+        if (active(s)) statut.textContent = "Ce réglage n'est pas disponible sur cette caméra.";
+      } finally { s.reglageEnCours = false; }
+    }
+
+    async function preparerCommandes(s) {
+      if (!active(s)) return;
+      el("zoomBloc").hidden = true; el("lampe").hidden = true;
+      el("choixCamera").hidden = true;
+      s.track = pistesVideo(s.zone).find(p => p.kind === "video");
+      if (s.track) {
+        s.cap = s.track.getCapabilities?.() || {};
+        const p = s.track.getSettings?.() || {};
+        s.lampe = !!p.torch;
+        if (s.cap.torch === true) el("lampe").hidden = false;
+        const z = s.cap.zoom;
+        if (z && Number.isFinite(z.min) && Number.isFinite(z.max) && z.max > z.min) {
+          s.zoom = p.zoom ?? z.min;
+          el("zoom").min = z.min;
+          el("zoom").max = z.max;
+          el("zoom").step = z.step >= .01 ? z.step : .1;
+          el("zoom").value = s.zoom;
+          el("zoomValeur").textContent = "×" + Number(s.zoom).toFixed(1);
+          el("zoomBloc").hidden = false;
+        }
+        await reglerCamera(s);
+      }
+      try {
+        const cameras = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput" && d.deviceId);
+        if (!active(s) || cameras.length < 2) return;
+        const choix = el("choixCamera");
+        choix.replaceChildren(new Option("Caméra arrière automatique", ""));
+        cameras.forEach((c, i) => choix.add(new Option(c.label || "Caméra " + (i + 1), c.deviceId)));
+        choix.value = s.track?.getSettings?.().deviceId || cameraChoisie;
+        choix.hidden = false;
+      } catch (_) {}
     }
 
     async function demarrerScanner() {
       if (!["repos", "resultat"].includes(etat) || pageQuittee) return;
-
       afficherEtat("demarrage");
       codeLu = null;
       statut.textContent = "Ouverture de la caméra...";
-
       try {
-        if (typeof Html5Qrcode === "undefined") {
-          throw new Error("Bibliothèque de lecture indisponible.");
-        }
-        if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error("Caméra indisponible dans ce navigateur.");
-        }
-
-        // Une tentative de secours si la caméra est encore occupée.
+        if (typeof Html5Qrcode === "undefined") throw new Error("Bibliothèque de lecture indisponible.");
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error("Caméra indisponible dans ce navigateur.");
+        chargerMoteurRenforce();
         for (let tentative = 0; tentative < 2; tentative++) {
           if (pageQuittee) return;
           const zone = document.createElement("div");
           zone.id = "camera-" + (++numeroSession);
           lecteur.appendChild(zone);
-
-          const nouvelle = { zone, scanner: null, demarre: false };
-          session = nouvelle;
-
+          const s = {zone, scanner: null, demarre: false, timer: null, lampe: false, cap: {}};
+          session = s;
           try {
-            nouvelle.scanner = new Html5Qrcode(zone.id, {
+            s.scanner = new Html5Qrcode(zone.id, {
               formatsToSupport: [
-                Html5QrcodeSupportedFormats.EAN_13,
-                Html5QrcodeSupportedFormats.EAN_8,
-                Html5QrcodeSupportedFormats.UPC_A,
-                Html5QrcodeSupportedFormats.ITF,
-                Html5QrcodeSupportedFormats.CODE_128
+                Html5QrcodeSupportedFormats.EAN_13, Html5QrcodeSupportedFormats.EAN_8,
+                Html5QrcodeSupportedFormats.UPC_A, Html5QrcodeSupportedFormats.UPC_E,
+                Html5QrcodeSupportedFormats.ITF, Html5QrcodeSupportedFormats.CODE_128,
+                Html5QrcodeSupportedFormats.QR_CODE
               ],
               verbose: false
             });
-
-            await nouvelle.scanner.start(
-              { facingMode: "environment" },
-              {
-                fps: 10,
-                qrbox: function(largeur, hauteur) {
-                  return {
-                    width: Math.floor(largeur * 0.90),
-                    height: Math.floor(hauteur * 0.55)
-                  };
-                }
-              },
-              texte => {
-                if (session !== nouvelle || etat !== "lecture") return;
-                const code = identifierCode(texte);
-                if (!code) {
-                  statut.textContent =
-                    "Code lu : " + String(texte ?? "").trim() +
-                    " — Code non reconnu. Réessaie.";
-                  return;
-                }
-                afficherResultat(code);
-              },
-              () => {}
-            );
-
-            nouvelle.demarre = true;
-
-            if (pageQuittee) {
-              await libererCamera();
-              return;
+            const camera = cameraChoisie || {facingMode: "environment"};
+            const config = {fps: 8};
+            if (tentative === 0) {
+              config.videoConstraints = {
+                ...(cameraChoisie ? {deviceId: {exact: cameraChoisie}} : {facingMode: {ideal: "environment"}}),
+                width: {ideal: 1920}, height: {ideal: 1080},
+                frameRate: {ideal: 30}
+              };
             }
-
+            await s.scanner.start(camera, config,
+              (texte, resultat) => recevoirCode(s, texte, resultat?.result?.format?.formatName),
+              () => {});
+            s.demarre = true;
+            if (pageQuittee) { await libererCamera(); return; }
             afficherEtat("lecture");
-            statut.textContent =
-              "Caméra active. Aligne le code-barres dans le cadre.";
+            statut.textContent = "Caméra active. Présente un seul code-barres.";
+            el("moteur").textContent = "Moteur standard actif · activation haute définition...";
+            lectureRenforcee(s);
+            preparerCommandes(s).catch(console.warn);
             return;
-
           } catch (erreur) {
             await libererCamera();
             if (pageQuittee) return;
-            const detail = messageErreur(erreur);
-            const cameraOccupee =
-              /NotReadableError|AbortError|Could not start|TrackStartError|busy|in use/i
-                .test(detail);
-            if (tentative === 0 && cameraOccupee) {
+            const detail = erreur?.message || String(erreur);
+            if (tentative === 0 && !/NotAllowedError|Permission denied|permission.*refus/i.test(detail)) {
               statut.textContent = "Réinitialisation de la caméra...";
-              await attendre(800);
-            } else {
-              throw erreur;
-            }
+              await attendre(700);
+            } else throw erreur;
           }
         }
       } catch (erreur) {
         await libererCamera();
         afficherEtat("repos");
-        statut.textContent = "Caméra inaccessible : " + messageErreur(erreur);
+        statut.textContent = "Caméra inaccessible : " + (erreur?.message || String(erreur));
       }
     }
 
     async function afficherResultat(code) {
-      if (etat !== "lecture") return;
+      if (etat !== "lecture" && etat !== "repos" && etat !== "resultat") return;
       afficherEtat("arret");
       codeLu = code;
-      statut.textContent = libelleCode(codeLu);
+      statut.textContent = libelleCode(code);
       await libererCamera();
       if (pageQuittee) return;
       afficherEtat("resultat");
       statut.textContent = libelleCode(codeLu) + " — Caméra arrêtée.";
-
-      if (automatique.checked) {
-        ouvrirFicheProduit();
-      }
+      if (el("automatique").checked) ouvrirFicheProduit();
     }
 
-    demarrer.addEventListener("click", demarrerScanner);
+    function ouvrirFicheProduit() {
+      if (etat !== "resultat" || !codeLu || pageQuittee) return;
+      afficherEtat("navigation");
+      const url = new URL(INVENTAIRE_URL);
+      url.searchParams.set(codeLu.type, codeLu.valeur);
+      statut.textContent = libelleCode(codeLu) + " — Ouverture de la fiche produit...";
+      try { window.location.assign(url.href); }
+      catch (_) { afficherEtat("resultat"); statut.textContent = "Impossible d'ouvrir la fiche. Réessaie."; }
+    }
 
-    arreter.addEventListener("click", async () => {
+    el("demarrer").addEventListener("click", demarrerScanner);
+    el("ouvrir").addEventListener("click", ouvrirFicheProduit);
+    el("arreter").addEventListener("click", async () => {
       if (etat !== "lecture") return;
       afficherEtat("arret");
       await libererCamera();
       if (pageQuittee) return;
       afficherEtat("repos");
-      statut.textContent = "Scanner arrêté. Prêt pour une nouvelle lecture.";
+      statut.textContent = "Scanner arrêté.";
     });
-
-    function ouvrirFicheProduit() {
-      if (etat !== "resultat" || !codeLu || pageQuittee) return;
-      afficherEtat("navigation");
-      statut.textContent = libelleCode(codeLu) + " — Ouverture de la fiche produit...";
-      const url = new URL(INVENTAIRE_URL);
-      url.searchParams.set(codeLu.type, codeLu.valeur);
-
-      try {
-        window.location.assign(url.href);
-      } catch (erreur) {
-        afficherEtat("resultat");
-        statut.textContent =
-          libelleCode(codeLu) + " — Impossible d'ouvrir la fiche : " + messageErreur(erreur);
-      }
-    }
-
-    ouvrir.addEventListener("click", ouvrirFicheProduit);
-
-    retour.addEventListener("click", async () => {
-      if (retour.disabled || pageQuittee) return;
+    el("retour").addEventListener("click", async () => {
+      if (el("retour").disabled || pageQuittee) return;
       afficherEtat("navigation");
       await libererCamera();
       if (!pageQuittee) window.location.assign(INVENTAIRE_URL);
     });
-
+    el("validerSaisie").addEventListener("click", () => {
+      const code = identifierCode(el("saisie").value);
+      if (!code) { statut.textContent = "GENCOD invalide. Vérifie les chiffres imprimés."; return; }
+      afficherResultat(code);
+    });
+    el("lampe").addEventListener("click", () => {
+      if (!session || !active(session) || session.reglageEnCours) return;
+      session.lampe = !session.lampe;
+      reglerCamera(session);
+    });
+    el("zoom").addEventListener("change", () => {
+      if (!session || !active(session) || session.reglageEnCours) return;
+      session.zoom = Number(el("zoom").value);
+      reglerCamera(session);
+    });
+    el("choixCamera").addEventListener("change", async () => {
+      if (!session || !active(session)) return;
+      cameraChoisie = el("choixCamera").value;
+      afficherEtat("arret");
+      await libererCamera();
+      if (pageQuittee) return;
+      afficherEtat("repos");
+      demarrerScanner();
+    });
     window.addEventListener("pagehide", () => {
       pageQuittee = true;
+      if (session) clearTimeout(session.timer);
       couperPistes(pistesVideo(lecteur));
     });
-
-    window.addEventListener("pageshow", evenement => {
-      // Ne pas reprendre une ancienne session de caméra mise en cache.
-      if (evenement.persisted) window.location.reload();
+    window.addEventListener("pageshow", e => {
+      if (e.persisted) window.location.reload();
     });
   </script>
 </body>
