@@ -159,6 +159,7 @@
 
       return (10 - somme % 10) % 10 ===
         Number(code[code.length - 1]);
+
     }
 
     async function demarrerScanner() {
@@ -201,16 +202,19 @@
         await scanner.start(
 
           {
-            facingMode: { ideal: "environment" }
+            facingMode: "environment"
           },
 
           {
             fps: 10,
+
             qrbox: function(width, height) {
+
               return {
                 width: Math.floor(width * 0.85),
                 height: Math.floor(height * 0.45)
               };
+
             }
           },
 
@@ -251,9 +255,11 @@
         actif = false;
 
         if (scanner) {
+
           try {
             scanner.clear();
           } catch (e) {}
+
         }
 
         scanner = null;
@@ -269,6 +275,7 @@
         retour.disabled = false;
 
       }
+
     }
 
     async function arreterScanner() {
@@ -294,6 +301,7 @@
       if (redirectionEnCours) return;
 
       redirectionEnCours = true;
+
       arreter.disabled = true;
       retour.disabled = true;
 
@@ -380,7 +388,9 @@
         if (video.srcObject) {
 
           video.srcObject.getTracks().forEach(function(piste) {
+
             piste.stop();
+
           });
 
         }
