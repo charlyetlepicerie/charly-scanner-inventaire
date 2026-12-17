@@ -35,6 +35,10 @@
       background: #f5f3ee; padding: 14px; border-radius: 9px;
       font-weight: bold; overflow-wrap: anywhere; line-height: 1.5;
     }
+    .option {
+      display: block; margin-top: 16px;
+      font-size: 15px; line-height: 1.5;
+    }
     .signature { margin-top: 35px; font-style: italic; }
     [hidden] { display: none !important; }
   </style>
@@ -50,6 +54,10 @@
       <button id="ouvrir" hidden>Ouvrir la fiche produit</button>
       <button id="arreter" class="secondary" hidden>Arrêter le scanner</button>
       <button id="retour" class="secondary">Retour à l'inventaire</button>
+      <label class="option">
+        <input id="automatique" type="checkbox" checked>
+        Ouvrir automatiquement la fiche produit
+      </label>
     </section>
     <p class="signature">Charly &amp; L'Épicerie — Inventaire connecté</p>
   </main>
@@ -64,11 +72,12 @@
     const arreter = document.getElementById("arreter");
     const ouvrir = document.getElementById("ouvrir");
     const retour = document.getElementById("retour");
+    const automatique = document.getElementById("automatique");
 
     let session = null;
     let numeroSession = 0;
     let etat = "repos";
-    let codeLu = "";
+    let codeLu = null;
     let pageQuittee = false;
 
     const attendre = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -81,6 +90,7 @@
       arreter.hidden = etat !== "lecture";
       ouvrir.hidden = etat !== "resultat";
       retour.disabled = ["demarrage", "arret", "navigation"].includes(etat);
+      automatique.disabled = ["arret", "navigation"].includes(etat);
     }
 
     function codeValide(code) {
@@ -93,6 +103,27 @@
         poids = 4 - poids;
       }
       return (10 - somme % 10) % 10 === Number(code[code.length - 1]);
+    }
+
+    function identifierCode(texte) {
+      const code = String(texte ?? "").trim();
+
+      // Nos étiquettes internes utiliseront CHARLY: suivi de l'ID permanent.
+      const interne = /^CHARLY:([A-Z0-9][A-Z0-9-]*-\d{3,})$/i.exec(code);
+      if (interne) {
+        return { type: "id", valeur: interne[1].toUpperCase() };
+      }
+
+      if (codeValide(code)) {
+        return { type: "ean", valeur: code };
+      }
+
+      return null;
+    }
+
+    function libelleCode(code) {
+      return (code.type === "id" ? "Code interne identifié : " : "GENCOD identifié : ")
+        + code.valeur;
     }
 
     function pistesVideo(element) {
@@ -145,7 +176,7 @@
       if (!["repos", "resultat"].includes(etat) || pageQuittee) return;
 
       afficherEtat("demarrage");
-      codeLu = "";
+      codeLu = null;
       statut.textContent = "Ouverture de la caméra...";
 
       try {
@@ -158,6 +189,7 @@
 
         // Une tentative de secours si la caméra est encore occupée.
         for (let tentative = 0; tentative < 2; tentative++) {
+          if (pageQuittee) return;
           const zone = document.createElement("div");
           zone.id = "camera-" + (++numeroSession);
           lecteur.appendChild(zone);
@@ -179,13 +211,22 @@
 
             await nouvelle.scanner.start(
               { facingMode: "environment" },
-              { fps: 10 },
+              {
+                fps: 10,
+                qrbox: function(largeur, hauteur) {
+                  return {
+                    width: Math.floor(largeur * 0.90),
+                    height: Math.floor(hauteur * 0.55)
+                  };
+                }
+              },
               texte => {
                 if (session !== nouvelle || etat !== "lecture") return;
-                const code = String(texte ?? "").trim();
-                if (!codeValide(code)) {
+                const code = identifierCode(texte);
+                if (!code) {
                   statut.textContent =
-                    "Code lu : " + code + " — GENCOD non valide. Réessaie.";
+                    "Code lu : " + String(texte ?? "").trim() +
+                    " — Code non reconnu. Réessaie.";
                   return;
                 }
                 afficherResultat(code);
@@ -202,7 +243,7 @@
 
             afficherEtat("lecture");
             statut.textContent =
-              "Caméra active. Présente le code-barres du produit.";
+              "Caméra active. Aligne le code-barres dans le cadre.";
             return;
 
           } catch (erreur) {
@@ -231,12 +272,15 @@
       if (etat !== "lecture") return;
       afficherEtat("arret");
       codeLu = code;
-      statut.textContent = "Code-barres identifié : " + codeLu;
+      statut.textContent = libelleCode(codeLu);
       await libererCamera();
       if (pageQuittee) return;
       afficherEtat("resultat");
-      statut.textContent =
-        "Code-barres identifié : " + codeLu + " — Caméra arrêtée.";
+      statut.textContent = libelleCode(codeLu) + " — Caméra arrêtée.";
+
+      if (automatique.checked) {
+        ouvrirFicheProduit();
+      }
     }
 
     demarrer.addEventListener("click", demarrerScanner);
@@ -250,13 +294,23 @@
       statut.textContent = "Scanner arrêté. Prêt pour une nouvelle lecture.";
     });
 
-    ouvrir.addEventListener("click", () => {
-      if (etat !== "resultat" || !codeValide(codeLu)) return;
+    function ouvrirFicheProduit() {
+      if (etat !== "resultat" || !codeLu || pageQuittee) return;
       afficherEtat("navigation");
+      statut.textContent = libelleCode(codeLu) + " — Ouverture de la fiche produit...";
       const url = new URL(INVENTAIRE_URL);
-      url.searchParams.set("ean", codeLu);
-      window.location.assign(url.href);
-    });
+      url.searchParams.set(codeLu.type, codeLu.valeur);
+
+      try {
+        window.location.assign(url.href);
+      } catch (erreur) {
+        afficherEtat("resultat");
+        statut.textContent =
+          libelleCode(codeLu) + " — Impossible d'ouvrir la fiche : " + messageErreur(erreur);
+      }
+    }
+
+    ouvrir.addEventListener("click", ouvrirFicheProduit);
 
     retour.addEventListener("click", async () => {
       if (retour.disabled || pageQuittee) return;
